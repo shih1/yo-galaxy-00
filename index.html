@@ -35,18 +35,72 @@
     display: flex; justify-content: space-between; align-items: flex-start;
     pointer-events: none;
   }
-  .brand-pill {
+  .brand-wrap {
     pointer-events: auto;
+    position: relative;
+    display: inline-flex; flex-direction: column; align-items: flex-start;
+  }
+  .brand-pill {
     display: inline-flex; align-items: center; gap: 10px;
     padding: 7px 13px; border-radius: 999px;
     background: var(--glass); border: 1px solid var(--border);
     backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
     font-size: 12px; font-weight: 600; letter-spacing: 0.04em; color: rgba(234, 245, 255, 0.88);
+    cursor: default;
   }
   .brand-dot {
     width: 7px; height: 7px; border-radius: 50%;
-    background: var(--cyan); box-shadow: 0 0 10px var(--cyan);
+    background: #facc15; box-shadow: 0 0 8px rgba(250, 204, 21, 0.7);
+    transition: background 0.2s ease, box-shadow 0.2s ease;
   }
+  .brand-dot.running { background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
+  .brand-dot.error { background: var(--coral); box-shadow: 0 0 10px var(--coral); }
+  .diag-card {
+    position: absolute; top: calc(100% + 8px); left: 0;
+    width: 264px; padding: 12px; border-radius: 14px;
+    background: var(--glass-strong); border: 1px solid var(--border);
+    backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+    display: flex; flex-direction: column; gap: 7px;
+    opacity: 0; pointer-events: none; transform: translateY(-4px);
+    transition: opacity 0.16s ease, transform 0.16s ease;
+  }
+  .brand-wrap:hover .diag-card,
+  .brand-wrap:focus-within .diag-card {
+    opacity: 1; pointer-events: auto; transform: translateY(0);
+  }
+  .diag-title {
+    font-size: 10px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--muted);
+    padding-bottom: 4px; border-bottom: 1px solid var(--border);
+  }
+  .diag-row {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 11px; color: var(--muted);
+  }
+  .diag-row b {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-weight: 600; color: var(--text); font-size: 10.5px;
+  }
+  .diag-row b.ok { color: var(--cyan); }
+  .diag-row b.warn { color: #facc15; }
+  .diag-row b.err { color: var(--coral); }
+  .diag-meter {
+    width: 100%; height: 5px; border-radius: 99px; overflow: hidden;
+    background: rgba(140, 226, 255, 0.12);
+  }
+  .diag-meter-fill {
+    height: 100%; width: 0%; border-radius: 99px;
+    background: linear-gradient(90deg, var(--blue), var(--cyan), var(--coral));
+    transition: width 0.05s linear;
+  }
+  .diag-btn {
+    margin-top: 3px; width: 100%; padding: 6px 10px; border-radius: 9px;
+    background: rgba(140, 226, 255, 0.14); border: 1px solid var(--border-hi);
+    color: #fff; font-size: 11px; font-weight: 600; cursor: pointer;
+    transition: background 0.15s ease;
+  }
+  .diag-btn:hover { background: rgba(140, 226, 255, 0.26); }
   .active-notes {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 11px; color: var(--cyan);
@@ -217,10 +271,24 @@
 <canvas id="glCanvas"></canvas>
 
 <div class="hud-top">
-  <div class="brand-pill">
-    <span class="brand-dot"></span>
-    <span>yo-galaxy-00</span>
-    <span class="active-notes" id="activeNotes"></span>
+  <div class="brand-wrap" id="brandWrap">
+    <div class="brand-pill" title="Hover for Audio Diagnostics">
+      <span class="brand-dot" id="audioDot"></span>
+      <span>yo-galaxy-00</span>
+      <span class="active-notes" id="activeNotes"></span>
+    </div>
+    <div class="diag-card" id="diagCard">
+      <div class="diag-title">Audio Diagnostics</div>
+      <div class="diag-row"><span>Context</span><b id="diagState" class="warn">uninitialized</b></div>
+      <div class="diag-row"><span>Sample Rate</span><b id="diagRate">—</b></div>
+      <div class="diag-row"><span>Active Voices</span><b id="diagVoices">0</b></div>
+      <div class="diag-row"><span>Last Note</span><b id="diagNote">—</b></div>
+      <div class="diag-row"><span>Gain / Filter</span><b id="diagChain">75% · LP 2.4k</b></div>
+      <div class="diag-row"><span>Output Level</span><b id="diagDb">-∞ dB</b></div>
+      <div class="diag-meter"><div class="diag-meter-fill" id="diagMeterFill"></div></div>
+      <div class="diag-row"><span>Last Error</span><b id="diagErr">none</b></div>
+      <button class="diag-btn" id="btnTestTone">Unlock &amp; Test Tone (440 Hz)</button>
+    </div>
   </div>
 
   <div class="top-right">
@@ -1114,6 +1182,9 @@
   let audioCtx = null;
   let audioNodes = null;
   let currentPeriodicWave = null;
+  let analyserBuf = null;
+  let lastAudioError = 'none';
+  let lastNoteDiag = '—';
   const activeVoices = new Set();
 
   function buildMorphPeriodicWave(ctx, pos) {
@@ -1154,54 +1225,129 @@
   }
 
   function ensureAudio() {
-    if (!audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new AC();
-      currentPeriodicWave = buildMorphPeriodicWave(audioCtx, synthState.wavePos);
+    try {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) throw new Error('Web Audio API unavailable');
+        audioCtx = new AC();
+        currentPeriodicWave = buildMorphPeriodicWave(audioCtx, synthState.wavePos);
 
-      const voiceBus = audioCtx.createGain();
-      voiceBus.gain.value = 1.0;
+        const voiceBus = audioCtx.createGain();
+        voiceBus.gain.value = 1.0;
 
-      const mainFilter = audioCtx.createBiquadFilter();
-      mainFilter.type = synthState.filter.type;
-      mainFilter.frequency.value = synthState.filter.frequency;
-      mainFilter.Q.value = synthState.filter.Q;
+        const mainFilter = audioCtx.createBiquadFilter();
+        mainFilter.type = synthState.filter.type;
+        mainFilter.frequency.value = synthState.filter.frequency;
+        mainFilter.Q.value = synthState.filter.Q;
 
-      const dryGain = audioCtx.createGain();
-      dryGain.gain.value = 1.0;
+        const dryGain = audioCtx.createGain();
+        dryGain.gain.value = 1.0;
 
-      const convolver = audioCtx.createConvolver();
-      convolver.buffer = buildReverbBuffer(audioCtx, synthState.reverb.decay);
+        const convolver = audioCtx.createConvolver();
+        convolver.buffer = buildReverbBuffer(audioCtx, synthState.reverb.decay);
 
-      const reverbWet = audioCtx.createGain();
-      reverbWet.gain.value = synthState.reverb.enabled ? synthState.reverb.wet : 0.0;
+        const reverbWet = audioCtx.createGain();
+        reverbWet.gain.value = synthState.reverb.enabled ? synthState.reverb.wet : 0.0;
 
-      const delayNode = audioCtx.createDelay(2.0);
-      delayNode.delayTime.value = 0.36;
-      const delayFb = audioCtx.createGain();
-      delayFb.gain.value = 0.32;
-      const delayWet = audioCtx.createGain();
-      delayWet.gain.value = 0.18;
-      delayNode.connect(delayFb);
-      delayFb.connect(delayNode);
+        const delayNode = audioCtx.createDelay(2.0);
+        delayNode.delayTime.value = 0.36;
+        const delayFb = audioCtx.createGain();
+        delayFb.gain.value = 0.32;
+        const delayWet = audioCtx.createGain();
+        delayWet.gain.value = 0.18;
+        delayNode.connect(delayFb);
+        delayFb.connect(delayNode);
 
-      const masterGain = audioCtx.createGain();
-      masterGain.gain.value = synthState.mixer.muted ? 0 : synthState.mixer.volume * 0.55;
+        const masterGain = audioCtx.createGain();
+        masterGain.gain.value = synthState.mixer.muted ? 0 : synthState.mixer.volume * 0.65;
 
-      voiceBus.connect(mainFilter);
-      mainFilter.connect(dryGain);
-      dryGain.connect(masterGain);
-      mainFilter.connect(convolver);
-      convolver.connect(reverbWet);
-      reverbWet.connect(masterGain);
-      mainFilter.connect(delayNode);
-      delayNode.connect(delayWet);
-      delayWet.connect(masterGain);
-      masterGain.connect(audioCtx.destination);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        analyserBuf = new Float32Array(analyser.fftSize);
 
-      audioNodes = { voiceBus, mainFilter, convolver, reverbWet, masterGain };
+        voiceBus.connect(mainFilter);
+        mainFilter.connect(dryGain);
+        dryGain.connect(masterGain);
+        mainFilter.connect(convolver);
+        convolver.connect(reverbWet);
+        reverbWet.connect(masterGain);
+        mainFilter.connect(delayNode);
+        delayNode.connect(delayWet);
+        delayWet.connect(masterGain);
+        masterGain.connect(analyser);
+        analyser.connect(audioCtx.destination);
+
+        audioNodes = { voiceBus, mainFilter, convolver, reverbWet, masterGain, analyser };
+      }
+      if (audioCtx.state !== 'running') {
+        audioCtx.resume().catch(err => { lastAudioError = err.message || String(err); });
+      }
+      lastAudioError = 'none';
+    } catch (err) {
+      lastAudioError = err.message || String(err);
     }
-    if (audioCtx.state === 'suspended') audioCtx.resume();
+  }
+
+  // Unlock AudioContext on first user gesture anywhere
+  window.addEventListener('pointerdown', ensureAudio, { capture: true, passive: true });
+  window.addEventListener('keydown', ensureAudio, { capture: true, passive: true });
+
+  function playTestTone() {
+    ensureAudio();
+    if (!audioCtx || !audioNodes) return;
+    audioCtx.resume().then(() => {
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(440, now);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.28, now + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+      osc.connect(g);
+      g.connect(audioNodes.analyser); // straight to output meter + destination
+      osc.start(now);
+      osc.stop(now + 0.35);
+      lastNoteDiag = 'TEST 440.0 Hz';
+    }).catch(err => { lastAudioError = err.message || String(err); });
+  }
+
+  function updateAudioDiag() {
+    const dot = document.getElementById('audioDot');
+    const stEl = document.getElementById('diagState');
+    const state = audioCtx ? audioCtx.state : 'uninitialized';
+    const isErr = lastAudioError !== 'none' || synthState.mixer.muted;
+    dot.classList.toggle('running', state === 'running' && !isErr);
+    dot.classList.toggle('error', isErr);
+
+    stEl.textContent = synthState.mixer.muted ? `${state} (muted)` : state;
+    stEl.className = isErr ? 'err' : (state === 'running' ? 'ok' : 'warn');
+    document.getElementById('diagRate').textContent = audioCtx ? `${audioCtx.sampleRate} Hz` : '—';
+    document.getElementById('diagVoices').textContent = String(activeVoices.size);
+    document.getElementById('diagNote').textContent = lastNoteDiag;
+    const fc = synthState.filter.frequency;
+    const fStr = fc >= 1000 ? `${(fc / 1000).toFixed(1)}k` : `${Math.round(fc)}`;
+    const tShort = { lowpass: 'LP', highpass: 'HP', bandpass: 'BP', notch: 'NT' }[synthState.filter.type];
+    document.getElementById('diagChain').textContent = `${Math.round(synthState.mixer.volume * 100)}% · ${tShort} ${fStr}`;
+    const errEl = document.getElementById('diagErr');
+    errEl.textContent = lastAudioError;
+    errEl.className = lastAudioError === 'none' ? 'ok' : 'err';
+
+    if (audioNodes && audioNodes.analyser && analyserBuf && state === 'running') {
+      audioNodes.analyser.getFloatTimeDomainData(analyserBuf);
+      let peak = 0;
+      for (let i = 0; i < analyserBuf.length; i++) {
+        const a = Math.abs(analyserBuf[i]);
+        if (a > peak) peak = a;
+      }
+      const db = peak > 1e-5 ? 20 * Math.log10(peak) : -Infinity;
+      document.getElementById('diagDb').textContent = db > -60 ? `${db.toFixed(1)} dB` : '-∞ dB';
+      const pct = Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+      document.getElementById('diagMeterFill').style.width = `${db > -60 ? pct : 0}%`;
+    } else {
+      document.getElementById('diagDb').textContent = '-∞ dB';
+      document.getElementById('diagMeterFill').style.width = '0%';
+    }
   }
 
   function applyWaveToActiveVoices() {
@@ -1237,43 +1383,50 @@
 
   function startHoleVoice(freq, hole) {
     ensureAudio();
-    const now = audioCtx.currentTime;
-    const { attack, decay, sustain } = synthState.adsr;
-    const peak = 0.28;
-    const susLevel = Math.max(0.001, peak * sustain);
+    if (!audioCtx || !audioNodes) return null;
+    try {
+      const now = audioCtx.currentTime;
+      const { attack, decay, sustain } = synthState.adsr;
+      const peak = 0.32;
+      const susLevel = Math.max(0.001, peak * sustain);
 
-    const vGain = audioCtx.createGain();
-    vGain.gain.setValueAtTime(0.0001, now);
-    vGain.gain.linearRampToValueAtTime(peak, now + Math.max(0.005, attack));
-    vGain.gain.exponentialRampToValueAtTime(susLevel, now + Math.max(0.005, attack) + Math.max(0.02, decay));
+      const vGain = audioCtx.createGain();
+      vGain.gain.setValueAtTime(0.0001, now);
+      vGain.gain.linearRampToValueAtTime(peak, now + Math.max(0.005, attack));
+      vGain.gain.exponentialRampToValueAtTime(susLevel, now + Math.max(0.005, attack) + Math.max(0.02, decay));
 
-    const panner = audioCtx.createStereoPanner();
-    panner.pan.setValueAtTime(Math.max(-0.9, Math.min(0.9, hole.center.x / 9)), now);
+      const panner = audioCtx.createStereoPanner ? audioCtx.createStereoPanner() : audioCtx.createGain();
+      if (panner.pan) panner.pan.setValueAtTime(Math.max(-0.9, Math.min(0.9, hole.center.x / 9)), now);
 
-    const osc1 = audioCtx.createOscillator();
-    const osc2 = audioCtx.createOscillator();
-    const osc3 = audioCtx.createOscillator();
-    osc1.setPeriodicWave(currentPeriodicWave);
-    osc2.setPeriodicWave(currentPeriodicWave);
-    osc3.type = 'sine';
-    osc1.frequency.setValueAtTime(freq * 0.9965, now);
-    osc2.frequency.setValueAtTime(freq * 1.0035, now);
-    osc3.frequency.setValueAtTime(hole.direction < 0 ? freq * 0.5 : freq * 1.498, now);
+      const osc1 = audioCtx.createOscillator();
+      const osc2 = audioCtx.createOscillator();
+      const osc3 = audioCtx.createOscillator();
+      osc1.setPeriodicWave(currentPeriodicWave);
+      osc2.setPeriodicWave(currentPeriodicWave);
+      osc3.type = 'sine';
+      osc1.frequency.setValueAtTime(freq * 0.9965, now);
+      osc2.frequency.setValueAtTime(freq * 1.0035, now);
+      osc3.frequency.setValueAtTime(hole.direction < 0 ? freq * 0.5 : freq * 1.498, now);
 
-    const g1 = audioCtx.createGain(); g1.gain.value = 0.45;
-    const g2 = audioCtx.createGain(); g2.gain.value = 0.45;
-    const g3 = audioCtx.createGain(); g3.gain.value = 0.18;
+      const g1 = audioCtx.createGain(); g1.gain.value = 0.45;
+      const g2 = audioCtx.createGain(); g2.gain.value = 0.45;
+      const g3 = audioCtx.createGain(); g3.gain.value = 0.18;
 
-    osc1.connect(g1); g1.connect(vGain);
-    osc2.connect(g2); g2.connect(vGain);
-    osc3.connect(g3); g3.connect(vGain);
-    vGain.connect(panner);
-    panner.connect(audioNodes.voiceBus);
+      osc1.connect(g1); g1.connect(vGain);
+      osc2.connect(g2); g2.connect(vGain);
+      osc3.connect(g3); g3.connect(vGain);
+      vGain.connect(panner);
+      panner.connect(audioNodes.voiceBus);
 
-    osc1.start(now); osc2.start(now); osc3.start(now);
-    const voice = { osc1, osc2, osc3, vGain, panner };
-    activeVoices.add(voice);
-    return voice;
+      osc1.start(now); osc2.start(now); osc3.start(now);
+      const voice = { osc1, osc2, osc3, vGain, panner };
+      activeVoices.add(voice);
+      lastNoteDiag = `${hole.noteName} · ${freq.toFixed(1)} Hz`;
+      return voice;
+    } catch (err) {
+      lastAudioError = err.message || String(err);
+      return null;
+    }
   }
 
   function stopHoleVoice(voice) {
@@ -1281,8 +1434,12 @@
     const now = audioCtx.currentTime;
     const rel = Math.max(0.06, synthState.adsr.release);
     try {
-      voice.vGain.gain.cancelScheduledValues(now);
-      voice.vGain.gain.setValueAtTime(Math.max(0.0001, voice.vGain.gain.value), now);
+      if (voice.vGain.gain.cancelAndHoldAtTime) {
+        voice.vGain.gain.cancelAndHoldAtTime(now);
+      } else {
+        voice.vGain.gain.cancelScheduledValues(now);
+        voice.vGain.gain.setValueAtTime(Math.max(0.0001, voice.vGain.gain.value), now);
+      }
       voice.vGain.gain.exponentialRampToValueAtTime(0.0001, now + rel);
       voice.osc1.stop(now + rel + 0.05);
       voice.osc2.stop(now + rel + 0.05);
@@ -1414,7 +1571,7 @@
       a.center.x += a.vel.x * dt;
       a.center.z += a.vel.z * dt;
 
-      if (a.voice && audioCtx) {
+      if (a.voice && a.voice.panner && a.voice.panner.pan && audioCtx) {
         a.voice.panner.pan.value = Math.max(-0.9, Math.min(0.9, a.center.x / 9));
       }
     }
@@ -2008,6 +2165,8 @@
     });
   });
 
+  document.getElementById('btnTestTone').addEventListener('click', playTestTone);
+
   document.getElementById('btnShuffle').addEventListener('click', () => {
     randomizeHoles();
     seedSimulation();
@@ -2064,6 +2223,7 @@
     stepHarmonicHolePhysics(dt);
     fieldAuto.update(dt);
     stepSimulation(dt * flowCfg.speed, elapsed);
+    updateAudioDiag();
 
     const { proj, modelView } = computeMatrices(canvas.width / canvas.height);
 
