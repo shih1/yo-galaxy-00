@@ -25,8 +25,9 @@
   }
   canvas#glCanvas {
     position: fixed; inset: 0; width: 100%; height: 100%;
-    display: block; pointer-events: none;
+    display: block; cursor: grab;
   }
+  canvas#glCanvas:active { cursor: grabbing; }
 
   /* Bloom-style whisper-quiet corner chrome */
   .hud-top {
@@ -130,6 +131,7 @@
   .viz-canvas.filter { cursor: default; }
 
   .seg-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .seg-row.two { grid-template-columns: repeat(2, 1fr); }
   .seg-pill {
     padding: 6px 0; border-radius: 8px; font-size: 11px; font-weight: 600;
     background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border);
@@ -326,6 +328,17 @@
           </div>
         </div>
 
+        <div class="block">
+          <div class="block-head">
+            <span>Keyboard Layout</span>
+            <span class="mono-val" id="valLayout">Piano</span>
+          </div>
+          <div class="seg-row two" id="layoutRow">
+            <button class="seg-pill active" data-layout="piano">Piano Chromatic</button>
+            <button class="seg-pill" data-layout="spiral">Spiral 2-Tier</button>
+          </div>
+        </div>
+
         <button class="action-btn" id="btnShuffle">Shuffle Galaxy Field</button>
       </div>
     </div>
@@ -412,6 +425,8 @@
     { key: 'k', offset: 12 }, { key: 'o', offset: 13 }, { key: 'l', offset: 14 },
     { key: 'p', offset: 15 }, { key: ';', offset: 16 }, { key: "'", offset: 17 }
   ];
+  const SPIRAL_LOWER_KEYS = ['z','x','c','v','b','n','m',',','.','/','a','s','d','f','g','h','j','k','l',';',"'"];
+  const SPIRAL_UPPER_KEYS = ['q','w','e','r','t','y','u','i','o','p','[',']','\\','1','2','3','4','5','6','7','8','9','0','-','='];
 
   const INTERVAL_CONSONANCE = {
     0: 1.00, 7: 0.94, 5: 0.82, 4: 0.76, 3: 0.72, 9: 0.68,
@@ -419,6 +434,7 @@
   };
 
   const synthState = {
+    layout: 'piano',
     baseOctave: 3,
     divisions: 12,
     colorMode: 'piano',
@@ -1440,6 +1456,30 @@
   window.addEventListener('resize', resizeFBOs);
   resizeFBOs();
 
+  // Camera Orbit Controls (drag to orbit, wheel to zoom)
+  let camYaw = 0.0, camPitch = 0.0, camDist = 12.0;
+  let isDragging = false, lastMX = 0, lastMY = 0;
+
+  canvas.addEventListener('pointerdown', e => {
+    ensureAudio();
+    isDragging = true;
+    lastMX = e.clientX;
+    lastMY = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  window.addEventListener('pointermove', e => {
+    if (!isDragging) return;
+    camYaw -= (e.clientX - lastMX) * 0.0065;
+    camPitch = Math.max(-1.45, Math.min(1.45, camPitch + (e.clientY - lastMY) * 0.0065));
+    lastMX = e.clientX;
+    lastMY = e.clientY;
+  });
+  window.addEventListener('pointerup', () => { isDragging = false; });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    camDist = Math.max(4.5, Math.min(28.0, camDist + e.deltaY * 0.01));
+  }, { passive: false });
+
   function mat4Multiply(a, b) {
     const out = new Float32Array(16);
     for (let r = 0; r < 4; r++) {
@@ -1463,12 +1503,22 @@
       0, 0, (far + near) * nf, -1,
       0, 0, (2 * far * near) * nf, 0
     ]);
-    // Fixed camera at [0, 0, 12]; galaxy rotates via autonomous worldSpin
+    const ex = Math.sin(camYaw) * Math.cos(camPitch) * camDist;
+    const ey = Math.sin(camPitch) * camDist;
+    const ez = Math.cos(camYaw) * Math.cos(camPitch) * camDist;
+    let zx = ex, zy = ey, zz = ez, zl = Math.hypot(zx, zy, zz) || 1;
+    zx /= zl; zy /= zl; zz /= zl;
+    let xx = zz, xy = 0, xz = -zx, xl = Math.hypot(xx, xy, xz) || 1;
+    xx /= xl; xy /= xl; xz /= xl;
+    const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
     const view = new Float32Array([
-      1, 0, 0, 0,
-      0, 1, 0, 0,
-      0, 0, 1, 0,
-      0, 0, -12, 1
+      xx, yx, zx, 0,
+      xy, yy, zy, 0,
+      xz, yz, zz, 0,
+      -(xx * ex + xy * ey + xz * ez),
+      -(yx * ex + yy * ey + yz * ez),
+      -(zx * ex + zy * ey + zz * ez),
+      1
     ]);
     const cx = Math.cos(worldRotation.x), sx = Math.sin(worldRotation.x);
     const cy = Math.cos(worldRotation.y), sy = Math.sin(worldRotation.y);
@@ -1716,10 +1766,28 @@
     return `hsla(210, 22%, ${l}%, 0.82)`;
   }
 
+  function resolveKeyOffset(keyChar) {
+    if (synthState.layout === 'piano') {
+      const f = PIANO_QWERTY.find(i => i.key === keyChar);
+      return f ? f.offset : undefined;
+    }
+    const li = SPIRAL_LOWER_KEYS.indexOf(keyChar);
+    if (li !== -1) return li;
+    const ui = SPIRAL_UPPER_KEYS.indexOf(keyChar);
+    if (ui !== -1) return synthState.divisions + ui;
+    return undefined;
+  }
+
   function renderKeyboardDock() {
     kbdContainer.innerHTML = '';
-    PIANO_QWERTY.forEach(({ key, offset }) => {
-      const div = synthState.divisions;
+    const div = synthState.divisions;
+    const keys = synthState.layout === 'piano'
+      ? PIANO_QWERTY
+      : [
+          ...SPIRAL_LOWER_KEYS.slice(0, Math.min(12, div)).map((k, i) => ({ key: k, offset: i })),
+          ...SPIRAL_UPPER_KEYS.slice(0, Math.min(12, div)).map((k, i) => ({ key: k, offset: div + i }))
+        ];
+    keys.forEach(({ key, offset }) => {
       const step = ((offset % div) + div) % div;
       const isBlack = div === 12 ? BLACK_SEMITONES.has(step) : (step % 2 === 1);
       const el = document.createElement('div');
@@ -1763,13 +1831,13 @@
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.code === 'Space') { e.preventDefault(); synthState.sustainPedal = true; return; }
     const k = e.key.toLowerCase();
-    if (k === 'z' || k === 'x') {
+    if (synthState.layout === 'piano' && (k === 'z' || k === 'x')) {
       synthState.baseOctave = Math.max(1, Math.min(6, synthState.baseOctave + (k === 'x' ? 1 : -1)));
       renderKeyboardDock();
       return;
     }
-    const found = PIANO_QWERTY.find(i => i.key === k);
-    if (found) { e.preventDefault(); noteOn(found.offset, e.code); }
+    const off = resolveKeyOffset(k);
+    if (off !== undefined) { e.preventDefault(); noteOn(off, e.code); }
   });
 
   window.addEventListener('keyup', e => {
@@ -1926,6 +1994,16 @@
       btn.classList.add('active');
       synthState.colorMode = btn.dataset.cmode;
       document.getElementById('valColor').textContent = btn.textContent;
+      renderKeyboardDock();
+    });
+  });
+
+  document.querySelectorAll('#layoutRow .seg-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#layoutRow .seg-pill').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      synthState.layout = btn.dataset.layout;
+      document.getElementById('valLayout').textContent = synthState.layout === 'piano' ? 'Piano' : 'Spiral 2-Tier';
       renderKeyboardDock();
     });
   });
